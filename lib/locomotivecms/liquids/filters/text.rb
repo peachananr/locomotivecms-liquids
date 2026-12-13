@@ -1050,38 +1050,56 @@ module LocomotiveCMS
     end
   end
 
-  if html.at_css("#insurance")
-    html.css("#insurance").remove
+  require 'set'
+
+  markers = html.css("#insurance")
+
+  unless markers.empty?
+    affiliate_start = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+
+    markers.remove
 
     insurance = '<div id="insurance"></div>'
 
-    # Remove itinerary summary and its corresponding TOC entry
-    if (summary = html.at_css(".itinerary-summary-wrapper"))
-      if html.at_css(".toc-list")
-        h2 = summary.at_css("h2")&.[]("id")
+    # ============================================
+    # Remove itinerary summary and TOC entry
+    # ============================================
 
-        if h2 && !h2.empty?
-          html.at_css(".toc-list .toc-l1 a[href*='#{h2.downcase}']")&.
-            ancestors(".toc-l1")&.first&.remove
+    html.css(".itinerary-summary-wrapper").each do |summary|
+      id = summary.at_css("h2")&.[]("id").to_s.downcase
+
+      unless id.empty?
+        link = html.css(".toc-list .toc-l1 a[href]").find do |a|
+          a["href"].split("#", 2)[1].to_s.downcase == id
         end
+
+        link&.ancestors(".toc-l1")&.first&.remove
       end
 
       summary.remove
     end
 
+    # ============================================
     # Remove unused and hidden elements
-    html.css(".post-summary-wrapper.hide").remove
-    html.css("article p.temp").remove
-    html.css(".btn-wrap.hide").remove
-    html.css(".viator-extra.hide").remove
+    # ============================================
 
-    # Add Top Pick badge to accommodation if none exists
-    html.css(".product-summary.accommodation").each do |i|
-      unless i.at_css(".editor-choice")
-        i.at_css(".ps-tripple-row a:nth-child(2) .ps-image")&.add_child(
-          '<span class="editor-choice">👍 Top Pick</span>'
-        )
-      end
+    html.css(
+      ".post-summary-wrapper.hide,
+      article p.temp,
+      .btn-wrap.hide,
+      .viator-extra.hide"
+    ).remove
+
+    # ============================================
+    # Add Top Pick badge to accommodation
+    # ============================================
+
+    html.css(".product-summary.accommodation").each do |box|
+      next if box.at_css(".editor-choice")
+
+      box.at_css(".ps-tripple-row a:nth-child(2) .ps-image")&.add_child(
+        '<span class="editor-choice">👍 Top Pick</span>'
+      )
     end
 
     # ============================================
@@ -1091,109 +1109,130 @@ module LocomotiveCMS
     minimum_words = 700
     minimum_progress = 0.30
 
-    # Scope to article or HTML fragment
-    article = html.at_css("article") || html
+    # Scope to editorial content
+    body = html.at_css("article .post_body") ||
+          html.at_css(".post_body") ||
+          html.at_css("article") ||
+          html
 
-    # Exclude non-editorial content
-    excluded_selectors = [
-      ".table-of-contents-wrapper",
-      ".toc-list",
-      ".itinerary-summary-wrapper",
-      ".post-summary-wrapper",
-      ".product-summary",
-      ".readmore-block",
-      ".tips-block",
-      ".btn-wrap",
-      ".viator-extra",
-      ".hide",
-      ".temp",
-      "#insurance",
-      "aside",
-      "nav",
-      "footer",
-      "figure",
-      "[hidden]"
-    ].join(", ")
+    # ============================================
+    # Find excluded elements ONCE
+    # ============================================
 
-    # Collect editorial paragraphs and headings in document order
-    nodes = article.css("p, h2, h3").reject do |node|
-      node.matches?(excluded_selectors) ||
-        node.ancestors(excluded_selectors).any?
-    end
+    excluded = body.css(
+      ".table-of-contents-wrapper,
+      .toc-list,
+      .post-summary-wrapper,
+      .product-summary,
+      .readmore-block,
+      .tips-block,
+      .btn-wrap,
+      .viator-extra,
+      .hide,
+      .temp,
+      .last-minute-section,
+      aside,
+      nav,
+      footer,
+      figure,
+      [hidden]"
+    ).to_set
 
-    # Count editorial words
-    word_count = lambda do |node|
-      node.text.scan(/[[:alnum:]]+(?:['’\-][[:alnum:]]+)*/).size
-    end
+    # ============================================
+    # Count words and identify potential placements
+    # ============================================
 
-    # Calculate total editorial word count
-    total_words = nodes.select { |node| node.name == "p" }
-                      .sum { |node| word_count.call(node) }
+    total_words = 0
+    candidates = []
+    last_paragraph = nil
+    seen_heading = false
 
-    # Require both minimum words and minimum article progress
-    target_words = [
-      minimum_words,
-      (total_words * minimum_progress).ceil
-    ].max
+    body.css("p, h2, h3, .table-of-contents-wrapper").each do |node|
 
-    current_words = 0
-    headings_seen = 0
-
-    # Find a suitable location between completed sections
-    nodes.each do |node|
-      # Accumulate editorial word count
-      if node.name == "p"
-        current_words += word_count.call(node)
+      # Never allow placement before the TOC
+      if node["class"].to_s.split.include?("table-of-contents-wrapper")
+        candidates.clear
+        last_paragraph = nil
         next
       end
 
-      headings_seen += 1
+      # Skip excluded elements using fast Set lookups
+      next if excluded.include?(node)
 
-      # Never insert before the first heading
-      next if headings_seen < 2
+      # Skip elements inside excluded containers
+      next if node.ancestors.any? { |a| excluded.include?(a) }
 
-      # Wait until enough editorial content has been read
-      next if current_words < target_words
+      if node.name == "p"
 
-      # Only insert before H2 or H3
-      next unless %w[h2 h3].include?(node.name)
+        # Count each paragraph only once
+        count = node.text.scan(
+          /[[:alnum:]]+(?:['’-][[:alnum:]]+)*/
+        ).size
 
-      # Check the preceding element
-      previous = node.previous_element
+        total_words += count
 
-      next unless previous
+        # Remember the last non-empty paragraph
+        last_paragraph = count > 0 ? node : nil
 
-      # Avoid breaking image and text combinations
-      next if previous.matches?(
+      else
+
+        # Only consider headings after completed paragraphs
+        if seen_heading &&
+          total_words >= minimum_words &&
+          last_paragraph &&
+          node.previous_element == last_paragraph
+
+          candidates << [total_words, node, last_paragraph]
+        end
+
+        seen_heading = true
+        last_paragraph = nil
+
+      end
+    end
+
+    # ============================================
+    # Select the first suitable placement
+    # ============================================
+
+    target_words = (total_words * minimum_progress).ceil
+
+    inserted_at = nil
+
+    candidates.each do |word_position, heading, paragraph|
+
+      # Require minimum article progress
+      next if word_position < target_words
+
+      # Protect image-text combinations
+      next if paragraph.at_css(
         "img, picture, figure, video, iframe"
       )
 
-      next if previous.at_css(
-        "img, picture, figure, video, iframe"
-      )
+      # Insert before the next section
+      heading.add_previous_sibling(insurance)
 
-      # Avoid stacking with commercial or special blocks
-      next if previous.matches?(
-        ".product-summary, .readmore-block, .btn-wrap,
-        .viator-extra, .tips-block, .table-of-contents-wrapper,
-        .post-summary-wrapper, .itinerary-summary-wrapper"
-      )
-
-      # Avoid inserting between consecutive headings
-      next if previous.matches?("h1, h2, h3, h4, h5, h6")
-
-      # Avoid inserting after empty elements
-      next if previous.text.strip.empty?
-
-      # Only insert after a completed editorial paragraph
-      next unless previous.name == "p"
-
-      # Insert affiliate box before the next section
-      node.add_previous_sibling(insurance)
+      inserted_at = word_position
 
       # Only insert once
       break
     end
+
+    # ============================================
+    # Performance monitoring
+    # ============================================
+
+    affiliate_duration = (
+      Process.clock_gettime(Process::CLOCK_MONOTONIC) - affiliate_start
+    ) * 1000
+
+    Rails.logger.info(
+      "[AffiliateBox] " \
+      "duration=#{affiliate_duration.round(2)}ms " \
+      "words=#{total_words} " \
+      "position=#{inserted_at || 'skipped'} " \
+      "candidates=#{candidates.size}"
+    )
   end
 
   html.css('p:has(a[href*="goo.gl"],a[href*="g.page"],a[href*="google.com/maps"])').each do |i|
