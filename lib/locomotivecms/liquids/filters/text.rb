@@ -1106,9 +1106,9 @@ module LocomotiveCMS
     # Affiliate box placement settings
     # ============================================
 
-    minimum_words = 500
-    maximum_words = 1000
-    minimum_progress = 0.25
+    minimum_words = 400
+    maximum_words = 800
+    minimum_progress = 0.20
 
     # Scope to editorial content
     body = html.at_css("article .post_body") ||
