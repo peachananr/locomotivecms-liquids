@@ -1107,6 +1107,7 @@ module LocomotiveCMS
     # ============================================
 
     minimum_words = 700
+    maximum_words = 1500
     minimum_progress = 0.30
 
     # Scope to editorial content
@@ -1195,7 +1196,10 @@ module LocomotiveCMS
     # Select the first suitable placement
     # ============================================
 
-    target_words = (total_words * minimum_progress).ceil
+    target_words = (total_words * minimum_progress).ceil.clamp(
+      minimum_words,
+      maximum_words
+    )
 
     inserted_at = nil
 
