@@ -1050,70 +1050,149 @@ module LocomotiveCMS
     end
   end
 
-  if html.css('#insurance').size > 0
-    html.at_css("#insurance").remove()
+  if html.at_css("#insurance")
+    html.css("#insurance").remove
 
     insurance = '<div id="insurance"></div>'
 
-    if html.css('.itinerary-summary-wrapper').size > 0
-      if html.css(".toc-list").size > 0
-        h2 = html.at_css('.itinerary-summary-wrapper h2')["id"]
-        html.at_css(".toc-list .toc-l1 a[href*='#{h2.downcase}']")&.ancestors('.toc-l1')&.first&.remove
-      end
+    # Remove itinerary summary and its corresponding TOC entry
+    if (summary = html.at_css(".itinerary-summary-wrapper"))
+      if html.at_css(".toc-list")
+        h2 = summary.at_css("h2")&.[]("id")
 
-      html.at_css('.itinerary-summary-wrapper').remove
-    end
-
-    if html.css(".post-summary-wrapper.hide").size > 0
-      html.css(".post-summary-wrapper.hide").remove
-    end
-
-    if html.css("article p.temp").size > 0
-      html.css("article p.temp").remove
-    end
-
-    if html.css(".btn-wrap.hide").size > 0
-      html.css(".btn-wrap.hide").remove
-    end
-
-    if html.css(".viator-extra.hide").size > 0
-      html.css(".viator-extra.hide").remove
-    end
-
-    if html.css(".product-summary.accommodation").length > 0
-      html.css(".product-summary.accommodation").each do |i|
-        if i.css(".editor-choice").length < 1
-          if i.css(".ps-tripple-row a:nth-child(2)").length > 0
-            i.at_css(".ps-tripple-row a:nth-child(2) .ps-image").add_child(
-              '<span class="editor-choice">👍 Top Pick</span>'
-            )
-          end
+        if h2 && !h2.empty?
+          html.at_css(".toc-list .toc-l1 a[href*='#{h2.downcase}']")&.
+            ancestors(".toc-l1")&.first&.remove
         end
       end
+
+      summary.remove
     end
 
-    if html.css('.itinerary-summary-wrapper').size > 0
-      html.at_css('.itinerary-summary-wrapper').add_child(insurance)
-    else
-      if !html.css("h3:eq(2) ~ p:not(:empty):not(:has(img)):not(.tips-block)").nil? and !html.css("h3:eq(1) ~ p:not(:empty):not(:has(img)):not(.tips-block)")[2].nil?
-        html.css("h3:eq(1) ~ p:not(:empty):not(:has(img)):not(.tips-block)")[2].add_next_sibling(insurance)
-      elsif !html.css("h2:eq(1) ~ p:not(:empty):not(:has(img)):not(.tips-block)")[2].nil?
-        html.css("h2:eq(1) ~ p:not(:empty):not(:has(img)):not(.tips-block)")[2].add_next_sibling(insurance)
-      else
-        if html.css(".table-of-contents-wrapper").size > 0
-          if !html.at_css(".table-of-contents-wrapper").previous_element.attributes["class"].nil? and html.at_css(".table-of-contents-wrapper").previous_element["class"].include? "readmore-block"
-            html.at_css(".table-of-contents-wrapper").previous_element.add_previous_sibling(insurance)
-          else
-            html.at_css(".table-of-contents-wrapper").add_previous_sibling(insurance)
-          end
-        elsif html.css("h2").size > 0
-          if !html.at_css("h2").previous_element.attributes["class"].nil? and html.at_css("h2").previous_element["class"].include? "readmore-block"
-            html.at_css("h2").previous_element.add_previous_sibling(insurance)
-          else
-            html.at_css("h2").add_previous_sibling(insurance)
-          end
-        end
+    # Remove unused and hidden elements
+    html.css(".post-summary-wrapper.hide").remove
+    html.css("article p.temp").remove
+    html.css(".btn-wrap.hide").remove
+    html.css(".viator-extra.hide").remove
+
+    # Add Top Pick badge to accommodation if none exists
+    html.css(".product-summary.accommodation").each do |i|
+      unless i.at_css(".editor-choice")
+        i.at_css(".ps-tripple-row a:nth-child(2) .ps-image")&.add_child(
+          '<span class="editor-choice">👍 Top Pick</span>'
+        )
       end
+    end
+
+    # ============================================
+    # Affiliate box placement settings
+    # ============================================
+
+    minimum_words = 700
+    minimum_progress = 0.30
+
+    # Scope to article or HTML fragment
+    article = html.at_css("article") || html
+
+    # Exclude non-editorial content
+    excluded_selectors = [
+      ".table-of-contents-wrapper",
+      ".toc-list",
+      ".itinerary-summary-wrapper",
+      ".post-summary-wrapper",
+      ".product-summary",
+      ".readmore-block",
+      ".tips-block",
+      ".btn-wrap",
+      ".viator-extra",
+      ".hide",
+      ".temp",
+      "#insurance",
+      "aside",
+      "nav",
+      "footer",
+      "figure",
+      "[hidden]"
+    ].join(", ")
+
+    # Collect editorial paragraphs and headings in document order
+    nodes = article.css("p, h2, h3").reject do |node|
+      node.matches?(excluded_selectors) ||
+        node.ancestors(excluded_selectors).any?
+    end
+
+    # Count editorial words
+    word_count = lambda do |node|
+      node.text.scan(/[[:alnum:]]+(?:['’\-][[:alnum:]]+)*/).size
+    end
+
+    # Calculate total editorial word count
+    total_words = nodes.select { |node| node.name == "p" }
+                      .sum { |node| word_count.call(node) }
+
+    # Require both minimum words and minimum article progress
+    target_words = [
+      minimum_words,
+      (total_words * minimum_progress).ceil
+    ].max
+
+    current_words = 0
+    headings_seen = 0
+
+    # Find a suitable location between completed sections
+    nodes.each do |node|
+      # Accumulate editorial word count
+      if node.name == "p"
+        current_words += word_count.call(node)
+        next
+      end
+
+      headings_seen += 1
+
+      # Never insert before the first heading
+      next if headings_seen < 2
+
+      # Wait until enough editorial content has been read
+      next if current_words < target_words
+
+      # Only insert before H2 or H3
+      next unless %w[h2 h3].include?(node.name)
+
+      # Check the preceding element
+      previous = node.previous_element
+
+      next unless previous
+
+      # Avoid breaking image and text combinations
+      next if previous.matches?(
+        "img, picture, figure, video, iframe"
+      )
+
+      next if previous.at_css(
+        "img, picture, figure, video, iframe"
+      )
+
+      # Avoid stacking with commercial or special blocks
+      next if previous.matches?(
+        ".product-summary, .readmore-block, .btn-wrap,
+        .viator-extra, .tips-block, .table-of-contents-wrapper,
+        .post-summary-wrapper, .itinerary-summary-wrapper"
+      )
+
+      # Avoid inserting between consecutive headings
+      next if previous.matches?("h1, h2, h3, h4, h5, h6")
+
+      # Avoid inserting after empty elements
+      next if previous.text.strip.empty?
+
+      # Only insert after a completed editorial paragraph
+      next unless previous.name == "p"
+
+      # Insert affiliate box before the next section
+      node.add_previous_sibling(insurance)
+
+      # Only insert once
+      break
     end
   end
 
