@@ -1365,36 +1365,82 @@ module LocomotiveCMS
     end
   end
 
-  if html.css('.accommodation-block:not(.dont-move)').size == 1
-    el = html.at_css('.accommodation-block:not(.dont-move)')
-    h2 = el.at_css('h2')["id"]
+ if html.css('.accommodation-block:not(.dont-move)').size == 1
+  el = html.at_css('.accommodation-block:not(.dont-move)')
+  accommodation_heading = el.at_css('h2')
+  accommodation_id = accommodation_heading&.[]('id')
 
-    if html.css(".post-slug").length > 0 and (html.at_css(".post-slug").text.downcase.include? "things-to-do" or html.at_css(".post-slug").text.downcase.include? "itinerary" or html.at_css(".post-slug").text.downcase.include? "experiences-i-think-are-worth-it") and html.css("body h2[id*='things-to-do'] ~ h3:nth-of-type(2), h2[id*='experiences-i-think-are-worth-it'] ~ h3:nth-of-type(2)").length > 0 and html.css(".product-summary.accommodation").length == 1
-      html.at_css("body h2[id*='things-to-do'] ~ h3:nth-of-type(2), h2[id*='experiences-i-think-are-worth-it'] ~ h3:nth-of-type(2)").add_previous_sibling(el)
+  slug = html.at_css('.post-slug')&.text.to_s.downcase
 
-      h2 = html.at_css('.accommodation-block h2')
-      new_h2 = "<h4 id='#{h2["id"]}'>#{h2.inner_html}</h4>"
-      h2.replace(new_h2)
-    elsif html.css('.activity-block').size == 1 and html.css('.activity-block h2').length > 0
-      block = html.at_css('.activity-block h2')["id"]
+  itinerary = html.css('h2[id]').find do |heading|
+    heading['id'].match?(/\Amy-\d+-day-.+-itinerary\z/i)
+  end
 
-      html.at_css('.activity-block').add_next_sibling(el)
+  summary = itinerary&.at_xpath(
+    'following-sibling::*[contains(concat(" ", normalize-space(@class), " "), " itinerary-summary-wrapper ")][1]'
+  )
 
-      if html.css(".toc-list").size > 0
-        el2 = html.at_css(".toc-list .toc-l1 a[href*='#{h2.downcase}']")
-        html.at_css(".toc-list .toc-l1 a[href*='#{block.downcase}']").parent.add_next_sibling(el2.parent)
-      end
-    elsif html.css('.video-block-wrapper').size == 1
-      block = html.at_css('.video-block-wrapper h2')["id"]
+  attraction_selector = "body h2[id*='things-to-do'] ~ h3:nth-of-type(2), h2[id*='experiences-i-think-are-worth-it'] ~ h3:nth-of-type(2)"
 
-      html.at_css('.video-block-wrapper').add_next_sibling(el)
+  move_toc = lambda do |target_id|
+    if accommodation_id && target_id && html.at_css('.toc-list')
+      accommodation_link = html.at_css(
+        ".toc-list .toc-l1 > a[href='##{accommodation_id}']"
+      )
 
-      if html.css(".toc-list").size > 0
-        el2 = html.at_css(".toc-list .toc-l1 a[href*='#{h2.downcase}']")
-        html.at_css(".toc-list .toc-l1 a[href*='#{block.downcase}']").parent.add_next_sibling(el2.parent)
+      target_link = html.at_css(
+        ".toc-list .toc-l1 > a[href='##{target_id}']"
+      )
+
+      if accommodation_link && target_link
+        target_link.parent.add_next_sibling(accommodation_link.parent)
       end
     end
   end
+
+  # Merged Things to Do + Itinerary guides
+  # Move accommodation after the itinerary, before Quick Summary
+  if itinerary
+    if summary
+      summary.add_previous_sibling(el)
+      move_toc.call(itinerary['id'])
+    end
+
+  # Traditional Things to Do guides
+  # Move accommodation after the first attraction
+  elsif (
+    slug.include?('things-to-do') ||
+    slug.include?('itinerary') ||
+    slug.include?('experiences-i-think-are-worth-it')
+  ) && html.at_css(attraction_selector) &&
+    html.css('.product-summary.accommodation').size == 1
+
+    html.at_css(attraction_selector).add_previous_sibling(el)
+
+    accommodation_heading.name = 'h4' if accommodation_heading
+
+  # Activity-based guides
+  elsif html.css('.activity-block').size == 1 &&
+        html.at_css('.activity-block h2')
+
+    activity_block = html.at_css('.activity-block')
+    block_id = activity_block.at_css('h2')['id']
+
+    activity_block.add_next_sibling(el)
+    move_toc.call(block_id)
+
+  # Video-based guides
+  elsif html.css('.video-block-wrapper').size == 1 &&
+        html.at_css('.video-block-wrapper h2')
+
+    video_block = html.at_css('.video-block-wrapper')
+    block_id = video_block.at_css('h2')['id']
+
+    video_block.add_next_sibling(el)
+    move_toc.call(block_id)
+
+  end
+end
 
   if html.css('.activity-block').size == 1
     if html.css(".post-slug").length > 0 and (html.at_css(".post-slug").text.downcase.include? "things-to-do" or html.at_css(".post-slug").text.downcase.include? "experiences-i-think-are-worth-it" or html.at_css(".post-slug").text.downcase.include? "itinerary")
