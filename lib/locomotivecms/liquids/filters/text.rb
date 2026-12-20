@@ -854,7 +854,10 @@ module LocomotiveCMS
                 if autopick == false and a.css(".editor-choice").size > 0
                   ext = '<span class="editor-choice">👍 Top Pick</span>'
                 end
-                new_hotel = "<li><a href=\"#{a["href"]}\" target=\"_blank\" rel=\"nofollow noopener\">#{a.at_css(".ps-name").text.strip}</a> (#{a.at_css(".ps-title").text.strip}) #{ext}</li>"
+                hotel_name = a.at_css(".ps-name").text.strip
+                short_name = hotel_name.truncate(45, separator: ' ', omission: '…')
+
+                new_hotel = "<li><a href=\"#{a['href']}\" target=\"_blank\" rel=\"nofollow noopener\" title=\"#{CGI.escapeHTML(hotel_name)}\">#{CGI.escapeHTML(short_name)}</a> (#{a.at_css('.ps-title').text.strip}) #{ext}</li>"
                 hotel_list << new_hotel
               end
               hotel_list = "<ol class='hotel-list-loaded item-list'>#{hotel_list}</ol>"
