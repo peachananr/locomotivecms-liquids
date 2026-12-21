@@ -45,82 +45,70 @@ module LocomotiveCMS
         end
 
         def no_ad_before_summary(input)
+          return input unless input.to_s.include?('itinerary-summary-wrapper')
+
           require 'nokogiri'
           doc = Nokogiri::HTML(input)
+          summary = doc.at_css(".itinerary-summary-wrapper")
+          previous = summary&.previous_element
+          return input unless previous && previous['class'] == 'intro-close'
 
-          if doc.css(".itinerary-summary-wrapper").length > 0 
-            if !doc.at_css(".itinerary-summary-wrapper").previous_element.nil? and !doc.at_css(".itinerary-summary-wrapper").previous_element["class"].nil?
-              if doc.at_css(".itinerary-summary-wrapper").previous_element["class"] == "intro-close"
-                doc.at_css(".itinerary-summary-wrapper").previous_element.remove
-                doc.at_css(".itinerary-summary-wrapper").add_next_sibling("<div class=\"intro-close\"></div>")
-                
-              end
-            end
-          end
-          doc.css("body").inner_html
+          summary.add_next_sibling(previous)
+          doc.at_css('body').inner_html
         end
 
         def add_blocks(input, p_limit = 5)
           require 'nokogiri'
-          #given this input = "<h2>xxx</h2><p></p><p></p><p></p><p></p><p></p><p></p><p></p><p></p><h2>yyy</h2><p></p><p></p>"
-
-          doc = Nokogiri::HTML(input)
-
-          pinterest_node = doc.at_css('#pinterest')
-          target_wrapper = doc.at_css('.table-of-contents-wrapper')
-
-          # 2. Check if both exist before moving to avoid errors
-          if pinterest_node && target_wrapper
-            # This removes it from its current location and adds it as the last child
-            target_wrapper.add_child(pinterest_node)
+          doc = input.is_a?(Nokogiri::HTML::Document) ? input : Nokogiri::HTML(input)
+          # The legacy Pinterest slot now holds the PDF offer.
+          if (slot = doc.at_css('#pinterest'))
+            doc.at_css('.table-of-contents-wrapper')&.add_child(slot)
           end
-          
-          #doc.at_css("#pinterest").remove()
           doc.search('p.temp').remove
-          
-          p_tags = doc.css('body > *')
+
+          # Clone lightweight nodes instead of parsing a fragment for every ad boundary.
+          opening = doc.create_element('div', 'class' => 'new-intro-open')
+          closing = doc.create_element('div', 'class' => 'new-intro-close')
           counter = 0
           limit = 2
           inside_div = false
           skip_next = false
-          
-          
 
-          p_tags.each_with_index do |p_tag,index|
-
+          doc.css('body > *').each do |p_tag|
             if skip_next == true
               skip_next = false
               next
             end
 
             # Opening Block
-            if counter == 0 and inside_div == false            
-              p_tag.add_previous_sibling("<div class=\"new-intro-open\"></div>")                      
-              inside_div = true              
+            if counter == 0 and inside_div == false
+              p_tag.add_previous_sibling(opening.dup)
+              inside_div = true
 
-            # Skip headers         
+            # Skip headers
             elsif p_tag.name == "h2" or p_tag.name == "h3" or p_tag.name == "h4"
               next
 
             # If reach limit, close Block
-            elsif counter == p_limit 
-              if p_tag.css(".lightbox-full, .image-block").length > 0 or (!p_tag["class"].nil? and p_tag.name != "p" and (p_tag["class"].include? "-block"))
+            elsif counter == p_limit
+              if (p_tag.name != "p" && p_tag["class"].to_s.include?("-block")) || p_tag.at_css(".lightbox-full, .image-block")
                 next
               end
 
-              if !p_tag.next_element.nil? and !p_tag.next_element["class"].nil? and p_tag.next_element["class"].include? "readmore-block"
-                p_tag.next_element.add_next_sibling("<div class=\"new-intro-close\"></div>")
-                skip_next = true                
+              following = p_tag.next_element
+              if following && following["class"].to_s.include?("readmore-block")
+                following.add_next_sibling(closing.dup)
+                skip_next = true
               else
-                p_tag.add_next_sibling("<div class=\"new-intro-close\"></div>")                                
+                p_tag.add_next_sibling(closing.dup)
               end
 
               counter = 0
               limit = 2
-              inside_div = false  
+              inside_div = false
               next
             end
-            if p_tag.text.strip.length < 200 and p_tag.text.strip.length > 0 and limit != 0
+            if limit != 0 && p_tag.text.strip.length.between?(1, 199)
               limit = limit - 1
             else
               counter = counter + 1
@@ -128,10 +116,10 @@ module LocomotiveCMS
 
             # If reach  the end of the page, close Block
             if p_tag.next_element.nil? and inside_div == true
-              p_tag.add_next_sibling("<div class=\"new-intro-close\"></div>")
+              p_tag.add_next_sibling(closing.dup)
               counter = 0
               limit = 2
-              inside_div = false              
+              inside_div = false
             end
           end
 
@@ -191,31 +179,17 @@ module LocomotiveCMS
           html.css("body").inner_html
         end
 
-        def amp_optimize(input, freq = '2')
-          require 'nokogiri'
-          html = Nokogiri.HTML(input)
-          html.css('.lightbox-full').each do |i|
-            i.replace i.inner_html.gsub('<amp-img', '<amp-img role="button" tabindex="0" lightbox="posts" on="tap:lightbox1" ')
-          end
-
-          html.css('body > p').each_with_index do |i, index|
-            if (index + 1) % freq == 0
-              ads = '<div class="center"><amp-ad data-site="bucketlistly" height="250" type="mediavine" width="300"></amp-ad></div>'
-
-              i.replace i.to_s.gsub("</p>", "</p>#{ads}")
-            end
-
-          end
-
-          html.css("body").inner_html
-        end
-
         def rss_optimize(input, freq = '2')
           require 'nokogiri'
           require 'htmlcompressor'
           doc = Nokogiri.HTML(input)
           doc.xpath('.//@data-placeholder').remove
-          doc.xpath('.//@src').remove
+          doc.xpath('.//*[not(self::img)]/@src').remove
+          doc.css('img[data-original]').each do |image|
+            image['src'] = image['data-original']
+            image.remove_attribute('data-original')
+          end
+          doc.xpath('.//@srcset').remove
           doc.xpath('.//@data-size').remove
           doc.xpath('.//@sizes').remove
           doc.xpath('.//@style').remove
@@ -249,7 +223,7 @@ module LocomotiveCMS
 
           #if html.css('.itinerary img').size > 0
           #  html.css('.itinerary img').each do |i|
-          #    tags = "#{tags}\n<image:image>\n<image:loc>#{i['data-original']}</image:loc>\n</image:image>"
+          #    tags = "#{tags}\n<image:image>\n<image:loc>#{i['data-original'] || i['src']}</image:loc>\n</image:image>"
           #  end
           #end
 
@@ -264,7 +238,7 @@ module LocomotiveCMS
           if html.css('.lightbox-full img, .itinerary img, .image-block img').size > 0
             html.css('.lightbox-full img, .itinerary img, .image-block img').each do |i|
 
-              tags = "#{tags}\n<image:image>\n<image:loc>#{i['data-original']}</image:loc>\n</image:image>"
+              tags = "#{tags}\n<image:image>\n<image:loc>#{i['data-original'] || i['src']}</image:loc>\n</image:image>"
             end
           end
 
@@ -323,7 +297,8 @@ module LocomotiveCMS
 
               list.each_with_index do |i, index| 
                 l_name = i.at_css(".ps-title").text.sub(/\b\d+\.\s*/, '').strip
-                l_image = i.at_css(".ps-image img")["data-original"]
+                image = i.at_css(".ps-image img")
+                l_image = image["data-original"] || image["src"]
                 l_image_full = ""
                 if !l_image.include? "data:image/svg+xml;base6"
                   l_image_full = "\"image\": \"#{l_image}\","
@@ -440,281 +415,16 @@ module LocomotiveCMS
           end
         end
 
-        def amp_story(input, slug = '') 
-          require 'nokogiri'
-          html = Nokogiri.HTML(input)
-          result = []
-          # PRODUCT SUMMARY WEB STORY
-          if  html.css('.product-summary:not(.accommodation):not(.itinerary-summary)').size > 0
-            html.css('.product-summary:not(.accommodation):not(.itinerary-summary) .ps-row').each_with_index do |p, index|
-              break if index == 20;              
-              name = p.at_css(".ps-name").text
-              name2 = p.at_css(".ps-title").text
-              shop_link = p["href"]
-              thumb_img = p.at_css(".ps-image img")["data-original"]
-              main_img = html.at_css(".image-block[href='#{shop_link}'] img")["data-original"]
-              main_alt = html.at_css(".image-block[href='#{shop_link}'] img")["alt"]
-
-              if !slug.nil?
-                link = "<amp-story-page-outlink layout=\"nodisplay\">
-                <a href=\"https://www.bucketlistly.blog/posts/#{slug}\" title=\"Go to Blog\">Go to Blog</a>
-                </amp-story-page-outlink>"
-              end
-
-              if !shop_link.blank?
-                link = "<amp-story-page-outlink layout=\"nodisplay\">
-                <a href=\"#{shop_link}\" title=\"Check Price\">Check Price</a>
-                </amp-story-page-outlink>"
-              end
-
-              content = "<amp-story-grid-layer template=\"vertical\" class=\"vertical_full\">
-                        <div class=\"title safe_area\">
-                        
-
-                        <div class='header'><span class='number'>#{index+1}</span> <h2><span class=\"bold\">#{name2}</span> <span class='text'>#{name}</span></h2></div>
-                      
-
-                                </div>
-                                <svg xmlns=\"http://www.w3.org/2000/svg\" class=\"mask\" xml:space=\"preserve\" fill-rule=\"evenodd\" stroke-linejoin=\"round\" stroke-miterlimit=\"2\" clip-rule=\"evenodd\" viewBox=\"0 0 1183 43\"><path fill=\"#f8f3f3\" fill-rule=\"nonzero\" d=\"M1183 42S648-36 0 42V0h1183v42Z\"/></svg>
-                                <div  class=\"logo\">
-                                  <amp-img layout=\"fixed\" alt=\"BucketListly Blog Logo\" src=\"https://assets.bucketlistly.blog/sites/5adf778b6eabcc00190b75b1/theme/images/favicon.png\" width=\"35\" height=\"35\"></amp-img> <span>BucketListly Blog</span>
-                                </div>
-                              </amp-story-grid-layer>"
-                              img = "<amp-story-grid-layer template=\"fill\" class=\"poster\"><amp-img translate-x=\"80px\" scale-start=\"1\"
-                              scale-end=\"1.1\" animate-in=\"zoom-in\" animate-in-duration=\"7s\" src=\"#{main_img}\" width=\"1280\" height=\"853\" layout=\"fill\" alt=\"#{main_alt}\"></amp-img></amp-story-grid-layer>"
-
-              content = <<~EOS
-              <amp-story-page id="page_#{index + 1}" class="normal-page" auto-advance-after="7s">
-                #{img}#{content}#{link}                        
-              </amp-story-page>
-              EOS
-
-              result << content
-            end
-            
-
-           
-
-          # PRODUCT REVIEW WEB STORY
-          elsif html.css('.pros-n-cons').length == 1
-            h3_counter = 1
-            html.css('h2').each do |h2|
-              # Check if the h2 text starts with a number
-              if h2.text.strip.match?(/^(?=.*(?:what i love|drawbacks|what i hate)).*$/i)
-                # Find adjacent h3 elements until the next h2 is encountered
-                next_element = h2.next_element
-                while next_element && next_element.name != 'h2'
-                  break if h3_counter == 21;
-
-                  if next_element.name == 'h3'
-                    # Add the number counter to the h3 element's text
-                    name = next_element.text.strip
-                    label = ""
-                    if h2.text.downcase.include? "what i love"
-                      label = "What I love about this:"
-                    elsif h2.text.downcase.include? "what i hate" or h2.text.downcase.include? "drawbacks"
-                      label = "What I hate about this:"
-                    end
-                    if !next_element.text.match?(/^\d+\./)
-                      name = "<span class='number'>#{h3_counter}</span> <h2><span class=\"bold\">#{label}</span> <span class='text'>#{name}</span></h2>"
-                    else 
-                      name = "<span class='number'>#{h3_counter}</span> <h2><span class=\"bold\">#{label}</span> <span class='text'>#{name.split(".")[1].strip}ame}</span></h2>"
-                    end
-                      img = ""
-                      link = ""
-                      content = ""
-
-                      if !slug.nil?
-                        link = "<amp-story-page-outlink layout=\"nodisplay\">
-                        <a href=\"https://www.bucketlistly.blog/posts/#{slug}\" title=\"Go to Blog\">Go to Blog</a>
-                        </amp-story-page-outlink>"
-                      end
-                      content = "<amp-story-grid-layer template=\"vertical\" class=\"vertical_full\">
-                      <div class=\"title safe_area\">
-                      
-                      <div class='header'>#{name}</div>
-                              </div>
-                              <svg xmlns=\"http://www.w3.org/2000/svg\" class=\"mask\" xml:space=\"preserve\" fill-rule=\"evenodd\" stroke-linejoin=\"round\" stroke-miterlimit=\"2\" clip-rule=\"evenodd\" viewBox=\"0 0 1183 43\"><path fill=\"#f8f3f3\" fill-rule=\"nonzero\" d=\"M1183 42S648-36 0 42V0h1183v42Z\"/></svg>
-                              <div  class=\"logo\">
-                                  <amp-img layout=\"fixed\" alt=\"BucketListly Blog Logo\" src=\"https://assets.bucketlistly.blog/sites/5adf778b6eabcc00190b75b1/theme/images/favicon.png\" width=\"35\" height=\"35\"></amp-img> <span>BucketListly Blog</span>
-                                </div>
-                            </amp-story-grid-layer>"
-                      if next_element.next_element.name == 'p' or next_element.next_element.name == 'div'
-                        if next_element.next_element.css(".lightbox-full").length > 0 or next_element.next_element.css(".image-block").length > 0
-                          get_img = next_element.next_element.at_css("img")
-                          begin
-                          img = "<amp-story-grid-layer template=\"fill\" class=\"poster\"><amp-img translate-x=\"80px\" scale-start=\"1\"
-                          scale-end=\"1.1\" animate-in=\"zoom-in\" animate-in-duration=\"7s\" src=\"#{get_img["data-original"]}\" width=\"1280\" height=\"853\" layout=\"fill\" alt=\"#{get_img["alt"]}\"></amp-img></amp-story-grid-layer>"
-                          rescue => error
-                          end
-                        end
-                      end
-
-
-                      content = <<~EOS
-                      <amp-story-page id="page_#{h3_counter + 1}" class="normal-page" auto-advance-after="7s">
-                        #{img}#{content}#{link}                        
-                      </amp-story-page>
-                      EOS
-
-                      result << content
-                      h3_counter += 1
-                  end
-                  next_element = next_element.next_element
-                end
-                break if h3_counter == 20;
-              end
-            end
-
-          else
-          # H2 ONLY WEB STORY
-            if html.css('h2').size > 0
-              # Adding numbering on h3
-              h2_elements = html.css('h2')
-
-              # Initialize a counter for the h3 elements
-              h3_counter = 1
-
-              if html.css('h3').size == 0
-                html.css('h2').each do |p|
-                  break if h3_counter == 21;              
-                  name = p.text
-                  if !name.match?(/^\d+\./)
-                    name = "<span class='number'>#{h3_counter}</span> <h2><span class='text'>#{name}</span></h2>"
-                  else 
-                    name = "<span class='number'>#{h3_counter}</span> <h2><span class='text'>#{name.split(".")[1].strip}</span></h2>"
-                  end
-                  img = ""
-                  if p.next_element.name == 'p' or p.next_element.name == 'div'
-                    if p.next_element.css(".lightbox-full").length > 0 or p.next_element.css(".image-block").length > 0
-                      get_img = p.next_element.at_css("img")
-                      begin
-                        img = "<amp-story-grid-layer template=\"fill\" class=\"poster\"><amp-img translate-x=\"80px\" scale-start=\"1\"
-                        scale-end=\"1.1\" animate-in=\"zoom-in\" animate-in-duration=\"7s\" src=\"#{get_img["data-original"]}\" width=\"1280\" height=\"853\" layout=\"fill\" alt=\"#{get_img["alt"]}\"></amp-img></amp-story-grid-layer>"
-                      rescue => error
-                      end
-                    end
-                  end
-
-                  next if img.blank?
-                  
-                  if !slug.nil?
-                    link = "<amp-story-page-outlink layout=\"nodisplay\">
-                    <a href=\"https://www.bucketlistly.blog/posts/#{slug}\" title=\"Go to Blog\">Go to Blog</a>
-                    </amp-story-page-outlink>"
-                  end
-                  
-                  content = "<amp-story-grid-layer template=\"vertical\" class=\"vertical_full\">
-                            <div class=\"title safe_area\">
-                          <div class='header'>#{name}</div>
-                                    </div>
-                                    <svg xmlns=\"http://www.w3.org/2000/svg\" class=\"mask\" xml:space=\"preserve\" fill-rule=\"evenodd\" stroke-linejoin=\"round\" stroke-miterlimit=\"2\" clip-rule=\"evenodd\" viewBox=\"0 0 1183 43\"><path fill=\"#f8f3f3\" fill-rule=\"nonzero\" d=\"M1183 42S648-36 0 42V0h1183v42Z\"/></svg>
-                                    <div  class=\"logo\">
-                                      <amp-img layout=\"fixed\" alt=\"BucketListly Blog Logo\" src=\"https://assets.bucketlistly.blog/sites/5adf778b6eabcc00190b75b1/theme/images/favicon.png\" width=\"35\" height=\"35\"></amp-img> <span>BucketListly Blog</span>
-                                    </div>
-                                  </amp-story-grid-layer>"
-                  
-                  
-                  content = <<~EOS
-                  <amp-story-page id="page_#{h3_counter}" class="normal-page" auto-advance-after="7s">
-                    #{img}#{content}#{link}                        
-                  </amp-story-page>
-                  EOS
-    
-                  result << content
-                  h3_counter += 1
-                end
-              else
-                # THINGS TO DO WEB STORY
-                # Iterate through the h2 elements
-                h2_elements.each do |h2|
-                  # Check if the h2 text starts with a number
-                  if h2.text.strip.match?(/^\d/i) or h2.text.strip.match?(/^(?![0-9])(?!.*\bmap\b)(?=.*(?:things to do|experiences i think are worth it|best places to|itinerary)).*$/i)
-                    # Find adjacent h3 elements until the next h2 is encountered
-                    next_element = h2.next_element
-
-                    h3_limit = 21
-                    #if html.css("h3").length > 15
-                    #  h3_limit = 10
-                    #end
-
-                    while next_element && next_element.name != 'h2'
-                      break if h3_counter == h3_limit;
-                      img = ""
-                      if next_element.name == 'h3'
-                        # Add the number counter to the h3 element's text
-                        name = next_element.text.strip
-                        if !next_element.text.match?(/^\d+\./)
-                          name = "<span class='number'>#{h3_counter}</span> <h2><span class='text'>#{name}</span></h2>"
-                        else 
-                          name = "<span class='number'>#{h3_counter}</span> <h2><span class='text'>#{name.split(".")[1].strip}</span></h2>"
-                        end
-                          img = ""
-                          link = ""
-                          content = ""
-
-                          if !slug.nil?
-                            link = "<amp-story-page-outlink layout=\"nodisplay\">
-                            <a href=\"https://www.bucketlistly.blog/posts/#{slug}\" title=\"Go to Blog\">Go to Blog</a>
-                            </amp-story-page-outlink>"
-                          end
-                          content = "<amp-story-grid-layer template=\"vertical\" class=\"vertical_full\">
-                          <div class=\"title safe_area\">
-                          <div class='header'>#{name}</div>
-                                  </div>
-                                  <svg xmlns=\"http://www.w3.org/2000/svg\" class=\"mask\" xml:space=\"preserve\" fill-rule=\"evenodd\" stroke-linejoin=\"round\" stroke-miterlimit=\"2\" clip-rule=\"evenodd\" viewBox=\"0 0 1183 43\"><path fill=\"#f8f3f3\" fill-rule=\"nonzero\" d=\"M1183 42S648-36 0 42V0h1183v42Z\"/></svg>
-                                  <div  class=\"logo\">
-                                  <amp-img layout=\"fixed\" alt=\"BucketListly Blog Logo\" src=\"https://assets.bucketlistly.blog/sites/5adf778b6eabcc00190b75b1/theme/images/favicon.png\" width=\"35\" height=\"35\"></amp-img> <span>BucketListly Blog</span>
-                                </div>
-                                </amp-story-grid-layer>"
-                          if next_element.next_element.name == 'p' or next_element.next_element.name == 'div'
-                            if next_element.next_element.css(".lightbox-full").length > 0 or next_element.next_element.css(".image-block").length > 0
-                              get_img = next_element.next_element.at_css("img")
-                              begin
-                              img = "<amp-story-grid-layer template=\"fill\" class=\"poster\"><amp-img translate-x=\"80px\" scale-start=\"1\"
-                              scale-end=\"1.1\" animate-in=\"zoom-in\" animate-in-duration=\"7s\" src=\"#{get_img["data-original"]}\" width=\"1280\" height=\"853\" layout=\"fill\" alt=\"#{get_img["alt"]}\"></amp-img></amp-story-grid-layer>"
-                              rescue => error
-                              end
-                              
-                            end
-                          end
-
-                          
-                          
-                          content = <<~EOS
-                          <amp-story-page id="page_#{h3_counter + 1}" class="normal-page" auto-advance-after="7s">
-                            #{img}#{content}#{link}                        
-                          </amp-story-page>
-                          EOS
-                          if !img.blank?
-                            result << content
-                            h3_counter += 1
-                          end
-                      end
-                      next_element = next_element.next_element
-                    end
-                    break if h3_counter == h3_limit - 1;
-                  end
-                end
-              end
-
-              
-            end
-          end
-          if !result.blank?
-            return result
-          else
-            return "false"
-          end
-        end
-
         def generate_structured_data(input)
+          return "" unless input.to_s.include?("pros-n-cons")
+
           require 'nokogiri'
           html = Nokogiri.HTML(input)
           result = ""
 
-          if html.css('.pros-n-cons').size == 1
-            i = html.at_css('.pros-n-cons')
+          reviews = html.css('.pros-n-cons')
+          if reviews.size == 1
+            i = reviews.first
             product_name = i.parent.previous_element.at_css('a').text
             pros = i.css('.pros li')
             pros_result = ""
@@ -764,108 +474,49 @@ module LocomotiveCMS
               }
             </script>"
           end
-          
-
-          selected_h2_elements = html.xpath('//h2[substring(., string-length(.) - 0) = "?"]')
-          if selected_h2_elements.size > 1
-            qa = ""
-            selected_h2_elements.each do |h2|
-              question = h2.text
-              answer = ""
-
-              adjacent_elements = []
-              current_element = h2.next_element
-
-              while current_element && (current_element.name == 'ul' || current_element.name == 'p' || (current_element.name == 'div' && current_element.css(".product-summary.accommodation").size > 0 ) || (current_element.name == 'h3'))
-                if current_element.css('.product-summary.accommodation').size > 0
-                  element = "<p>The best place to stay are"
-                  current_element.css('.product-summary.accommodation a').each do |i|
-                    hotel = "<a href=\"#{i["href"]}\" target=\"_blank\" rel=\"nofollow noopener\">#{i.at_css(".ps-name").text}</a>"
-                    budget = i.at_css(".ps-title").text
-                    element << " #{hotel} (#{budget}),"
-                  end
-                  element = "#{element.chomp(",")}."
-                  adjacent_elements << element
-                elsif current_element.name == 'h3'
-                  adjacent_elements << "<strong>#{current_element.text}: </strong>"
-                else
-                  # Check if the current element doesn't have children with "lightbox-full" or "image-block" class
-                  if current_element.css('.lightbox-full, .image-block').empty?
-                    if !current_element["class"].nil?
-                      if !current_element["class"].include? "readmore" and !current_element["class"].include? "credit" and !current_element["class"].include? "tips-block"
-                        adjacent_elements << current_element
-                      end
-                    else 
-                      adjacent_elements << current_element
-                    end
-                    
-                  end
-                end
-                current_element = current_element.next_element
-              end
-
-              # Display the adjacent ul and p elements
-              adjacent_elements.each do |element|
-                answer << element.to_html
-              end
-              if !answer.empty?
-                qa << "{
-                  \"@type\": \"Question\",
-                  \"name\": \"#{question}\",
-                  \"acceptedAnswer\": {
-                    \"@type\": \"Answer\",
-                    \"text\": #{JSON.generate(answer)}
-                  }
-                },"
-              end
-            end
-            if !qa.chomp(",").empty?
-              result << "<script type=\"application/ld+json\">
-              {
-                \"@context\": \"https://schema.org\",
-                \"@type\": \"FAQPage\",
-                \"mainEntity\": [#{qa.chomp(",")}]
-              }
-              </script>"
-            end
-          end
-
-
 
           result
         end
 
         def list_tour_hotel(input)
+          return input unless input.to_s.include?('hotel-list') && input.include?('tripple') &&
+                              input.include?('accommodation') && input.include?('product-summary')
+
           require 'nokogiri'
+          require 'cgi'
           html = Nokogiri.HTML(input)
-          if html.css('.hotel-list').size > 0
-            autopick = true
-            if html.css('.product-summary.accommodation.tripple .editor-choice').size != 0
-              autopick = false
-            end
-
-            if html.css('.hotel-list').size > 0 and html.css('.product-summary.accommodation.tripple').size == 1
-              hotel_list = ""
-              html.css('.product-summary.accommodation.tripple a').each do |a|
-                ext = ""
-                if autopick == true and a.at_css(".ps-title").text.downcase.strip.include? "mid-range"
-                  ext = '<span class="editor-choice">👍 Top Pick</span>'
-                end
-                if autopick == false and a.css(".editor-choice").size > 0
-                  ext = '<span class="editor-choice">👍 Top Pick</span>'
-                end
-                hotel_name = a.at_css(".ps-name").text.strip
-                short_name = hotel_name.truncate(45, separator: ' ', omission: '…')
-
-                new_hotel = "<li><a href=\"#{a['href']}\" target=\"_blank\" rel=\"nofollow noopener\" title=\"#{CGI.escapeHTML(hotel_name)}\">#{CGI.escapeHTML(short_name)}</a> (#{a.at_css('.ps-title').text.strip}) #{ext}</li>"
-                hotel_list << new_hotel
-              end
-              hotel_list = "<ol class='hotel-list-loaded item-list'>#{hotel_list}</ol>"
-              html.at_css(".hotel-list").replace(hotel_list)              
-            end
-          end
-          html.css("body").inner_html
+          populate_hotels(html)
+          html.at_css("body").inner_html
         end
+
+        def populate_hotels(html)
+          require 'cgi'
+          placeholder = html.at_css('.hotel-list')
+          return unless placeholder
+
+          boxes = html.css('.product-summary.accommodation.tripple')
+          return unless boxes.size == 1
+
+          box = boxes.first
+          autopick = !box.at_css('.editor-choice')
+          hotel_list = ""
+          box.css('a').each do |a|
+            ext = ""
+            if autopick == true and a.at_css(".ps-title").text.downcase.strip.include? "mid-range"
+              ext = '<span class="editor-choice">👍 Top Pick</span>'
+            end
+            if autopick == false and a.css(".editor-choice").size > 0
+              ext = '<span class="editor-choice">👍 Top Pick</span>'
+            end
+            hotel_name = a.at_css(".ps-name").text.strip
+            short_name = hotel_name.truncate(45, separator: ' ', omission: '…')
+
+            new_hotel = "<li><a href=\"#{a['href']}\" target=\"_blank\" rel=\"nofollow noopener\" title=\"#{CGI.escapeHTML(hotel_name)}\">#{CGI.escapeHTML(short_name)}</a> (#{a.at_css('.ps-title').text.strip}) #{ext}</li>"
+            hotel_list << new_hotel
+          end
+          placeholder.replace("<ol class='hotel-list-loaded item-list'>#{hotel_list}</ol>")
+        end
+        private :populate_hotels
 
         def pdf_render(input)
           require 'nokogiri'
@@ -892,12 +543,15 @@ module LocomotiveCMS
         end
 
 
-        def remove_placeholder_img(input)
+        # Omit block_limit for destinations and print. Article renders reuse the
+        # same document for dynamic slots, hotel recommendations and ad boundaries.
+        def remove_placeholder_img(input, block_limit = nil, tours = nil, video_markup = nil, esims = nil, activities = nil, insurance_markup = nil)
   require 'nokogiri'
   html = Nokogiri.HTML(input)
 
-  if html.css('.product-summary.itinerary-summary').size > 0
-    html.css('.product-summary.itinerary-summary').each do |i|
+  summaries = input.include?('itinerary-summary') ? html.css('.product-summary.itinerary-summary') : []
+  unless summaries.empty?
+    summaries.each do |i|
       rows = []
       row_count = 0
       summary_elements = html.xpath('.//@*[starts-with(name(), "data-summary-")]/..').uniq
@@ -1055,7 +709,7 @@ module LocomotiveCMS
 
   require 'set'
 
-  markers = html.css("#insurance")
+  markers = input.include?('insurance') ? html.css('#insurance') : []
 
   unless markers.empty?
     affiliate_start = Process.clock_gettime(Process::CLOCK_MONOTONIC)
@@ -1086,12 +740,7 @@ module LocomotiveCMS
     # Remove unused and hidden elements
     # ============================================
 
-    html.css(
-      ".post-summary-wrapper.hide,
-      article p.temp,
-      .btn-wrap.hide,
-      .viator-extra.hide"
-    ).remove
+    html.css(".post-summary-wrapper.hide, article p.temp, .btn-wrap.hide, .viator-extra.hide").remove
 
     # ============================================
     # Add Top Pick badge to accommodation
@@ -1120,27 +769,22 @@ module LocomotiveCMS
           html
 
     # ============================================
-    # Find excluded elements ONCE
+    # Check only editorial nodes and their ancestors. Cache shared containers
+    # instead of running a separate full-document query per exclusion.
     # ============================================
+    excluded_classes = %w[table-of-contents-wrapper toc-list post-summary-wrapper
+                          product-summary readmore-block tips-block btn-wrap
+                          viator-extra hide temp last-minute-section].to_set
+    excluded_tags = %w[aside nav footer figure].to_set
+    excluded = { body => false }
+    excluded_node = lambda do |node|
+      next false unless node
+      next excluded[node] if excluded.key?(node)
 
-    excluded = body.css(
-      ".table-of-contents-wrapper,
-      .toc-list,
-      .post-summary-wrapper,
-      .product-summary,
-      .readmore-block,
-      .tips-block,
-      .btn-wrap,
-      .viator-extra,
-      .hide,
-      .temp,
-      .last-minute-section,
-      aside,
-      nav,
-      footer,
-      figure,
-      [hidden]"
-    ).to_set
+      excluded[node] = excluded_tags.include?(node.name) || node.key?('hidden') ||
+        node['class'].to_s.split.any? { |name| excluded_classes.include?(name) } ||
+        excluded_node.call(node.parent)
+    end
 
     # ============================================
     # Count words and identify potential placements
@@ -1160,11 +804,7 @@ module LocomotiveCMS
         next
       end
 
-      # Skip excluded elements using fast Set lookups
-      next if excluded.include?(node)
-
-      # Skip elements inside excluded containers
-      next if node.ancestors.any? { |a| excluded.include?(a) }
+      next if excluded_node.call(node)
 
       if node.name == "p"
 
@@ -1242,37 +882,34 @@ module LocomotiveCMS
     )
   end
 
-  html.css('p:has(a[href*="goo.gl"],a[href*="g.page"],a[href*="google.com/maps"])').each do |i|
-    maps_links = i.css('a[href*="goo.gl"]:not(.itinerary):not(.lightbox-full):not(.image-block):not(.itinerary):not(.video-block):not(.iframe-block), a[href*="g.page"]:not(.itinerary):not(.lightbox-full):not(.image-block):not(.itinerary):not(.video-block):not(.iframe-block), a[href*="google.com/maps"]:not(.itinerary):not(.lightbox-full):not(.image-block):not(.itinerary):not(.video-block):not(.iframe-block)')
-
-    if maps_links.size > 0
-      maps_links[0]["class"] = "first-of-type #{maps_links[0]["class"]}"
+  # Mark only the first eligible map link in each paragraph.
+  ignored_map_classes = %w[itinerary lightbox-full image-block video-block iframe-block]
+  html.css('p:has(a[href*="goo.gl"],a[href*="g.page"],a[href*="google.com/maps"])').each do |paragraph|
+    link = paragraph.xpath('.//a[contains(@href,"goo.gl") or contains(@href,"g.page") or contains(@href,"google.com/maps")]').find do |candidate|
+      (candidate['class'].to_s.split & ignored_map_classes).empty?
     end
+    link['class'] = "first-of-type #{link['class']}" if link
   end
 
   # Remove packing section.
-  if html.css('#packing').size > 0
-    packing_div = html.at_css('#packing')
+  if (packing_div = html.at_css('#packing'))
+    header_node = packing_div.previous_element
 
-    if packing_div
-      header_node = packing_div.previous_element
+    if header_node && header_node.name.match?(/^h[1-6]$/i)
+      header_id = header_node['id']
 
-      if header_node && header_node.name.match?(/^h[1-6]$/i)
-        header_id = header_node['id']
+      if header_id
+        toc_link = html.at_css("a[href='##{header_id}']")
 
-        if header_id
-          toc_link = html.at_css("a[href='##{header_id}']")
-
-          if toc_link && toc_link.parent.name == 'li'
-            toc_link.parent.remove
-          end
+        if toc_link && toc_link.parent.name == 'li'
+          toc_link.parent.remove
         end
-
-        header_node.remove
       end
 
-      packing_div.remove
+      header_node.remove
     end
+
+    packing_div.remove
   end
 
   # Add aside to further reading.
@@ -1339,41 +976,44 @@ module LocomotiveCMS
     end
   end
 
-  if html.css('#join-activity').size > 0
-    join_activity_div = html.at_css('#join-activity')
+  if (join_activity_div = html.at_css('#join-activity'))
+    activity_block = join_activity_div.ancestors('.activity-block').first
 
-    if join_activity_div
-      activity_block = join_activity_div.ancestors('.activity-block').first
+    if activity_block
+      header_node = activity_block.at_css('h1, h2, h3, h4, h5, h6')
 
-      if activity_block
-        header_node = activity_block.at_css('h1, h2, h3, h4, h5, h6')
+      if header_node && header_node['id']
+        header_id = header_node['id']
+        toc_link = html.at_css("a[href='##{header_id}']")
 
-        if header_node && header_node['id']
-          header_id = header_node['id']
-          toc_link = html.at_css("a[href='##{header_id}']")
-
-          if toc_link && toc_link.parent.name == 'li'
-            toc_link.parent.remove
-          end
-        else
-          html.css('.toc-text').each do |span|
-            if span.text.match?(/More .* Activities/i)
-              span.ancestors('li').first&.remove
-            end
+        if toc_link && toc_link.parent.name == 'li'
+          toc_link.parent.remove
+        end
+      else
+        html.css('.toc-text').each do |span|
+          if span.text.match?(/More .* Activities/i)
+            span.ancestors('li').first&.remove
           end
         end
-
-        activity_block.remove
       end
+
+      activity_block.remove
     end
   end
 
- if html.css('.accommodation-block:not(.dont-move)').size == 1
-  el = html.at_css('.accommodation-block:not(.dont-move)')
+  activity_blocks = input.include?('activity-block') ? html.css('.activity-block') : []
+  activity = activity_blocks.first if activity_blocks.size == 1
+  accommodation_blocks = input.include?('accommodation-block') ? html.css('.accommodation-block:not(.dont-move)') : []
+  if activity || accommodation_blocks.size == 1
+    slug = html.at_css('.post-slug')&.text.to_s.downcase
+    attraction_guide = slug.include?('things-to-do') || slug.include?('itinerary') ||
+                       slug.include?('experiences-i-think-are-worth-it')
+  end
+
+ if accommodation_blocks.size == 1
+  el = accommodation_blocks.first
   accommodation_heading = el.at_css('h2')
   accommodation_id = accommodation_heading&.[]('id')
-
-  slug = html.at_css('.post-slug')&.text.to_s.downcase
 
   itinerary = html.css('h2[id]').find do |heading|
     heading['id'].match?(/\Amy-\d+-day-.+-itinerary\z/i)
@@ -1411,50 +1051,33 @@ module LocomotiveCMS
 
   # Traditional Things to Do guides
   # Move accommodation after the first attraction
-  elsif (
-    slug.include?('things-to-do') ||
-    slug.include?('itinerary') ||
-    slug.include?('experiences-i-think-are-worth-it')
-  ) && html.at_css(attraction_selector) &&
-    html.css('.product-summary.accommodation').size == 1
+  elsif attraction_guide && (attraction = html.at_css(attraction_selector)) &&
+        html.css('.product-summary.accommodation').size == 1
 
-    html.at_css(attraction_selector).add_previous_sibling(el)
+    attraction.add_previous_sibling(el)
 
     accommodation_heading.name = 'h4' if accommodation_heading
 
   # Activity-based guides
-  elsif html.css('.activity-block').size == 1 &&
-        html.at_css('.activity-block h2')
-
-    activity_block = html.at_css('.activity-block')
-    block_id = activity_block.at_css('h2')['id']
-
-    activity_block.add_next_sibling(el)
-    move_toc.call(block_id)
+  elsif activity && (heading = activity.at_css('h2'))
+    activity.add_next_sibling(el)
+    move_toc.call(heading['id'])
 
   # Video-based guides
-  elsif html.css('.video-block-wrapper').size == 1 &&
-        html.at_css('.video-block-wrapper h2')
-
-    video_block = html.at_css('.video-block-wrapper')
-    block_id = video_block.at_css('h2')['id']
-
-    video_block.add_next_sibling(el)
-    move_toc.call(block_id)
-
+  elsif (videos = html.css('.video-block-wrapper')).size == 1 &&
+        (heading = videos.first.at_css('h2'))
+    videos.first.add_next_sibling(el)
+    move_toc.call(heading['id'])
   end
 end
 
-  if html.css('.activity-block').size == 1
-    if html.css(".post-slug").length > 0 and (html.at_css(".post-slug").text.downcase.include? "things-to-do" or html.at_css(".post-slug").text.downcase.include? "experiences-i-think-are-worth-it" or html.at_css(".post-slug").text.downcase.include? "itinerary")
-      if html.css("body h2[id*='things-to-do'] ~ h3:nth-of-type(4), h2[id*='experiences-i-think-are-worth-it'] ~ h3:nth-of-type(4)").length > 0
-        el = html.at_css('.activity-block')
-        h2 = html.at_css('.activity-block h2')
-        new_h2 = "<h4 id='#{h2["id"]}'>Tours & Tickets You Might Like</h4>"
-        h2.replace(new_h2)
-
-        html.at_css("body h2[id*='things-to-do'] ~ h3:nth-of-type(4), h2[id*='experiences-i-think-are-worth-it'] ~ h3:nth-of-type(4)").add_previous_sibling(el)
-      end
+  if activity && attraction_guide
+    fourth = html.at_css("body h2[id*='things-to-do'] ~ h3:nth-of-type(4), h2[id*='experiences-i-think-are-worth-it'] ~ h3:nth-of-type(4)")
+    if fourth && (heading = activity.at_css('h2'))
+      heading.name = 'h4'
+      heading.attribute_nodes.each { |attr| attr.remove unless attr.name == 'id' }
+      heading.content = 'Tours & Tickets You Might Like'
+      fourth.add_previous_sibling(activity)
     end
   end
 
@@ -1488,8 +1111,8 @@ end
     end
   end
 
-  if html.css('h2').size > 0
-    h2_elements = html.css('h2')
+  h2_elements = html.css('h2')
+  unless h2_elements.empty?
     h3_counter = 1
 
     h2_elements.each do |h2|
@@ -1541,13 +1164,14 @@ end
     post_summary.before('<h3>Quick Summary</h3>')
   end
 
-  if html.css('.post-summary.day-to-day').size > 0
+  if post_summary && input.include?('day-to-day') && html.at_css('.post-summary.day-to-day')
     if html.css('.post-summary.day-to-day td:contains("Day "), .post-summary.day-to-day th:contains("Day ")').size > 0
+      headings = html.css('h3').to_a
       html.css('.post-summary.day-to-day tr:not(:empty)').each do |a|
         label = a.at_css("th:first-child, td:first-child").text.strip
         name = a.at_css("td:last-child").text.strip
 
-        matching_h3 = html.at_css("h3:contains(\"#{name}\")")
+        matching_h3 = headings.find { |heading| heading.text.include?(name) }
 
         if matching_h3 && !matching_h3.text.match(/Day (\d+)/i)
           matching_h3.inner_html = "#{label.gsub("☀️ ", "").gsub("-", " - ")} #{matching_h3.inner_html}"
@@ -1594,8 +1218,9 @@ end
         table.add_child(tr)
       end
 
-      if table.css('span.small-link').size > 0
-        table.css('span.small-link').each do |i|
+      small_links = table.css('span.small-link')
+      unless small_links.empty?
+        small_links.each do |i|
           begin
             new_element = "<a class=\"small-link\" href=\"#{i["data-href"]}\" target=\"_blank\">#{i.inner_html}</a>"
 
@@ -1614,42 +1239,34 @@ end
     end
   end
 
-  html.css('img.lazy:not(.native-load)').each do |i|
-    i["class"] = "#{i["class"]} native-load"
-
-    if !i.parent.nil? and i.parent.name == "a"
-      if !i.parent.attributes["class"].nil? and i.parent.attributes["class"].value.include? "lightbox"
-        i.parent["aria-label"] = "View larger image"
-      end
-
-      if !i.parent.attributes["class"].nil? and i.parent.attributes["class"].value.include? "itinerary"
-        i.parent["aria-label"] = "View itinerary on Google Maps"
-      end
-
-      if !i.parent.attributes["class"].nil? and i.parent.attributes["class"].value.include? "click-to-play"
-        i.parent["aria-label"] = "Play video"
-      end
-
-      if !i.parent.attributes["class"].nil? and i.parent.attributes["class"].value.include? "image-block"
-        i.parent["aria-label"] = "Navigate to external site"
+  html.css('img.lazy, img.native-load, img[data-original], img[data-srcset]').each do |i|
+    classes = i['class'].to_s.split
+    sized = classes.include?('native-sized') || (!classes.include?('native-load') && i['src'].to_s.include?('assets.bucketlistly.blog'))
+    if i.key?('data-original') || i.key?('data-srcset')
+      %w[original srcset].each do |key|
+        value = i["data-#{key}"].to_s
+        i.remove_attribute("data-#{key}")
+        i[key == 'original' ? 'src' : 'srcset'] = value unless value.empty?
       end
     end
+    unless classes.include?('native-load') && !classes.include?('lazy') && !sized
+      i['class'] = ((classes - %w[lazy native-sized]) | ['native-load']).join(' ')
+    end
+    i['loading'] ||= 'lazy'
+    i['decoding'] ||= 'async'
 
-    padding_top = 0
+    parent = i.parent
+    if parent.name == 'a'
+      classes = parent['class'].to_s
+      parent['aria-label'] = 'View larger image' if classes.include?('lightbox')
+      parent['aria-label'] = 'View itinerary on Google Maps' if classes.include?('itinerary')
+      parent['aria-label'] = 'Play video' if classes.include?('click-to-play')
+      parent['aria-label'] = 'Navigate to external site' if classes.include?('image-block')
+    end
 
-    if !i["src"].nil? and i["src"].include? "assets.bucketlistly.blog"
-      unless i["width"].nil? or i["height"].nil? or i["height"] == 0 or i["width"] == 0
-        padding_top = (i["height"].to_f / i["width"].to_f) * 100
-      end
-
-      i["src"] = "#{i["data-original"]}"
-      i["loading"] = "lazy"
-
-      if !i["data-srcset"].nil?
-        i["srcset"] = i["data-srcset"]
-        i.remove_attribute('data-srcset')
-      end
-
+    next if parent['class'].to_s.split.include?('img-wrapper')
+    if sized && parent.name != 'picture' && i['width'].to_f > 0 && i['height'].to_f > 0
+      padding_top = (i['height'].to_f / i['width'].to_f) * 100
       extra_class = ""
 
       if !i["class"].nil? and i["class"].include? "dark"
@@ -1660,15 +1277,13 @@ end
         extra_class = "portrait #{extra_class}"
       end
 
-      i.replace "<span class=\"img-wrapper loading #{extra_class}\"><i class=\"img-sizer\" style=\"padding-top: #{padding_top}%;\"></i>#{i.to_s}</span>"
-    elsif !i["data-original"].nil? and i["data-original"].include? "assets.bucketlistly.blog"
-      i["src"] = "#{i["data-original"]}"
-      i["loading"] = "lazy"
-      i.parent["class"] = "#{i.parent["class"]} loading"
+      # Move the existing image node instead of serializing and reparsing it.
+      wrapper = html.create_element('span', 'class' => "img-wrapper loading #{extra_class}")
+      wrapper.add_child(html.create_element('i', 'class' => 'img-sizer', 'style' => "padding-top: #{padding_top}%;"))
+      i.add_previous_sibling(wrapper)
+      wrapper.add_child(i)
     else
-      i["src"] = "#{i["data-original"]}"
-      i["loading"] = "lazy"
-      i.parent["class"] = "#{i.parent["class"]} loading"
+      parent['class'] = (parent['class'].to_s.split | ['loading']).join(' ')
     end
   end
 
@@ -1682,15 +1297,50 @@ end
     lightbox['aria-label'] ||= 'View larger image'
   end
 
-  html.css('source[data-srcset]').each do |i|
-    i["srcset"] = "#{i["data-srcset"]}"
+  html.css('picture source[data-srcset]').each do |i|
+    i["srcset"] = i["data-srcset"]
+    i.remove_attribute("data-srcset")
   end
 
   html.css('a[href*="#"]').each do |link|
     link["data-google-interstitial"] = "false"
   end
 
-  html.css("body").inner_html
+  return html.css("body").inner_html unless block_limit
+
+  # These slots can be generated or relocated during editorial processing.
+  slots = { 'watch-this' => video_markup, 'esims' => esims,
+            'join-activity' => activities, 'insurance' => insurance_markup }
+  html.css('div#watch-this:empty, div#esims:empty, div#join-activity:empty, div#insurance:empty').each do |slot|
+    markup = slots[slot['id']].to_s
+    markup.empty? ? slot.remove : slot.replace(markup)
+  end
+
+  # Keep the intro and itinerary summary together before counting ad boundaries.
+  if input.include?('intro-close')
+    summary = html.at_css('.itinerary-summary-wrapper')
+    previous = summary&.previous_element
+    summary.add_next_sibling(previous) if previous && previous['class'] == 'intro-close'
+    markers = html.css('div.intro-open, div.intro-close')
+    pairs = markers.each_slice(2).to_a
+    if pairs.all? { |first, last| last && first['class'] == 'intro-open' && last['class'] == 'intro-close' && first.parent == last.parent }
+      pairs.each do |opening, closing|
+        opening.remove_attribute('class')
+        opening.add_child(opening.next_sibling) until opening.next_sibling == closing
+        closing.remove
+      end
+    else
+      # Some old intros cross the TOC wrapper. Preserve legacy HTML nesting repair.
+      markup = html.at_css('body').inner_html.gsub('<div class="intro-open"></div>', '<div>')
+                   .gsub('<div class="intro-close"></div>', '</div>')
+      html = Nokogiri.HTML(markup)
+    end
+  end
+  populate_hotels(html) if input.include?('hotel-list') || slots.values.any? { |value| value.to_s.include?('hotel-list') }
+  html.css('div.tour-list:empty').each do |slot|
+    tours.to_s.empty? ? slot.remove : slot.replace(tours.to_s)
+  end
+  add_blocks(html, block_limit)
 end
 
         def convert_to_article(input)
@@ -1716,7 +1366,7 @@ end
 
           
 
-          html.css('img.lazy').each do |i|
+          html.css('img.lazy, img.native-load').each do |i|
 
             if !i.parent.nil? and i.parent.name == "a"
               if !i.parent.attributes["class"].nil? and i.parent.attributes["class"].value.include? "lightbox"
@@ -1733,25 +1383,20 @@ end
               end
             end
 
-            aspect_ratio = 'auto'
-
-            if !i["src"].nil? and i["src"].include? "assets.bucketlistly.blog"
-              unless i["width"].nil? or i["height"].nil? or i["height"] == 0 or i["width"] == 0
-                aspect_ratio = "#{i["width"]}/#{i["height"]}"
-              end
-
-              #no_script_image = "<noscript><img src='#{i["data-original"]}' alt='#{i["alt"]}'></noscript>"
-              #i.add_next_sibling(no_script_image)
-
-              i.remove_attribute('src')
-              i.remove_attribute('data-size') if !i["data-size"].nil?
-              extra_class = ""
-              if !i["class"].nil? and i["class"].include? "dark"
-                extra_class = "dark"
-              end
-              i["style"] = "-webkit-aspect-ratio:#{aspect_ratio};aspect-ratio:#{aspect_ratio};"
+            if i['data-original'] && !i['data-original'].empty?
+              i['src'] = i['data-original']
+              i.remove_attribute('data-original')
             end
-
+            i['class'] = ((i['class'].split - ['lazy']) | ['native-load']).join(' ')
+            i['loading'] ||= 'lazy'
+            i['decoding'] ||= 'async'
+            if i['width'].to_f > 0 && i['height'].to_f > 0 && i['src'].to_s.include?('assets.bucketlistly.blog')
+              i['style'] = "aspect-ratio:#{i['width']}/#{i['height']};"
+            end
+          end
+          html.css('img[data-srcset], picture source[data-srcset]').each do |source|
+            source['srcset'] = source['data-srcset']
+            source.remove_attribute('data-srcset')
           end
 
           html.css("body").inner_html
