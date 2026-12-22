@@ -545,9 +545,11 @@ module LocomotiveCMS
 
         # Omit block_limit for destinations and print. Article renders reuse the
         # same document for dynamic slots, hotel recommendations and ad boundaries.
-        def remove_placeholder_img(input, block_limit = nil, tours = nil, video_markup = nil, esims = nil, activities = nil, insurance_markup = nil)
+        def remove_placeholder_img(input, block_limit = nil, tours = nil, video_markup = nil, esims = nil, activities = nil, insurance_markup = nil, current_slug = nil)
   require 'nokogiri'
   html = Nokogiri.HTML(input)
+
+  current_slug = current_slug.to_s.strip
 
   summaries = input.include?('itinerary-summary') ? html.css('.product-summary.itinerary-summary') : []
   unless summaries.empty?
@@ -923,22 +925,20 @@ module LocomotiveCMS
   end
 
   # Remove self-referencing further reading entries.
-  current_slug = html.at_css('.post-slug')&.text.to_s.strip
+unless current_slug.empty?
+  current_path = "/posts/#{current_slug}"
 
-  unless current_slug.empty?
-    current_path = "/posts/#{current_slug}"
+  html.css('.further_reading li').each do |li|
+    link = li.at_css('a[href]')
+    next unless link
 
-    html.css('.further_reading li').each do |li|
-      link = li.at_css('a[href]')
-      next unless link
+    href = link['href'].to_s.strip
+    href = href.sub(/\Ahttps?:\/\/(?:www\.)?bucketlistly\.blog(?=\/)/i, '')
+    href = href.split(/[?#]/).first.to_s.sub(/\/$/, '')
 
-      href = link['href'].to_s.strip
-      href = href.sub(/\Ahttps?:\/\/(?:www\.)?bucketlistly\.blog(?=\/)/i, '')
-      href = href.split(/[?#]/).first.to_s.sub(/\/$/, '')
-
-      li.remove if href == current_path
-    end
+    li.remove if href == current_path
   end
+end
   # Add aside to further reading.
   header = html.at_css('h2[id^="further-reading"]')
 
@@ -1032,7 +1032,7 @@ module LocomotiveCMS
   activity = activity_blocks.first if activity_blocks.size == 1
   accommodation_blocks = input.include?('accommodation-block') ? html.css('.accommodation-block:not(.dont-move)') : []
   if activity || accommodation_blocks.size == 1
-    slug = html.at_css('.post-slug')&.text.to_s.downcase
+    slug = current_slug.downcase
     attraction_guide = slug.include?('things-to-do') || slug.include?('itinerary') ||
                        slug.include?('experiences-i-think-are-worth-it')
   end
