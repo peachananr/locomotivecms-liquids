@@ -589,6 +589,8 @@ module LocomotiveCMS
 
         # CHANGED: Allow up to 5 Editor's Choice rows.
         max_editor_choices = 5
+        added_regular_choices = 0
+        extra_choice_pattern = /i['’]d skip|mixed feelings/i
 
         priority_order = [
           /Must Visit/i,
@@ -598,14 +600,21 @@ module LocomotiveCMS
         ]
 
         sorted_editor_choices = i.css(".editor-choice").to_a.sort_by.with_index do |choice, idx|
-          p_idx = priority_order.index { |pattern| choice.text =~ pattern } || 999
+          if choice.text.match?(extra_choice_pattern)
+            p_idx = 1000
+          else
+            p_idx = priority_order.index { |pattern| choice.text =~ pattern } || 999
+          end
+
           [p_idx, idx]
         end
 
         used_titles = []
 
         sorted_editor_choices.each do |i|
-          break if added_editor_choices >= max_editor_choices
+          extra_choice = i.text.match?(extra_choice_pattern)
+
+          next if !extra_choice && added_regular_choices >= max_editor_choices
 
           id_el = i.xpath('ancestor::a').first["href"]
           target_el = html.at_css(id_el)
@@ -650,6 +659,7 @@ module LocomotiveCMS
             summary_table << "<tr><th class=\"#{th_class}\">#{label}:</th><td>#{value}</td></tr>"
             row_count += 1
             added_editor_choices += 1
+            added_regular_choices += 1 unless extra_choice
 
             iduplicate = i.dup
             iduplicate["aria-hidden"] = "true"
@@ -911,7 +921,7 @@ module LocomotiveCMS
 
     packing_div.remove
   end
-  
+
   # Remove self-referencing further reading entries.
   current_slug = html.at_css('.post-slug')&.text.to_s.strip
 
