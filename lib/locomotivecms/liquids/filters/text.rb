@@ -911,7 +911,24 @@ module LocomotiveCMS
 
     packing_div.remove
   end
+  
+  # Remove self-referencing further reading entries.
+  current_slug = html.at_css('.post-slug')&.text.to_s.strip
 
+  unless current_slug.empty?
+    current_path = "/posts/#{current_slug}"
+
+    html.css('.further_reading li').each do |li|
+      link = li.at_css('a[href]')
+      next unless link
+
+      href = link['href'].to_s.strip
+      href = href.sub(/\Ahttps?:\/\/(?:www\.)?bucketlistly\.blog(?=\/)/i, '')
+      href = href.split(/[?#]/).first.to_s.sub(/\/$/, '')
+
+      li.remove if href == current_path
+    end
+  end
   # Add aside to further reading.
   header = html.at_css('h2[id^="further-reading"]')
 
